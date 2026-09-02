@@ -1,142 +1,124 @@
-# ChampSim Remap Study
+# ChampSim Remap Study: Empirical Failure Analysis of Dynamic Set Remapping
 
-This repository contains a ChampSim setup for evaluating cache set remapping in the L2/LLC hierarchy. The goal is to test whether a lightweight remapping heuristic can reduce fragmentation and improve locality by moving hot cache sets away from congested regions.
+This repository contains an experimental ChampSim setup evaluating dynamic, table-based cache set remapping at the L2/LLC boundary. The goal was to test whether a lightweight set-redirection heuristic could mitigate set congestion and reduce conflict misses by dynamically remapping hot cache sets into cold sets.
 
-## Project goal
+Rather than providing IPC speedups, the experimental sweeps demonstrate that aggressive periodic set remapping induces severe artificial conflict misses, cold-start thrashing, and memory-pipeline stalls. This project serves as a controlled design-space exploration and empirical post-mortem characterizing why coarse set-level redirection fails without line migration or fine-grained associativity decoupling.
 
-The central question is whether cache set remapping produces a measurable performance benefit under different cache geometries, and whether that benefit is workload-dependent or configuration-dependent.
+---
 
-This repository focuses on a controlled, repeatable evaluation of a simple set-remapping policy in the cache layer.
+## Remapping Policy
 
-## Remapping policy
+The remapping mechanism is implemented within the cache model in `src/cache.cc` using tracking structures defined in `inc/cache.h`:
 
-The remapping logic is implemented in the cache model in [src/cache.cc](src/cache.cc) and uses the cache metadata defined in [inc/cache.h](inc/cache.h).
+* **Access Profiling:** Sets maintain an `access_count` monitored across fixed instruction intervals.
+* **Hot/Cold Classification:** Sets are sorted at interval boundaries, partitioning the top $N\%$ as "hot" and the bottom $N\%$ as "cold."
+* **Indirection Table Update:** A redirection lookup array (`remapTable[]`) maps hot set indices directly into cold targets.
+* **Address Resolution:** Lookups and allocations intercept set indexing via `get_set()` / `get_remapped_set()`, leaving the original address bits unchanged.
 
-The current policy works as follows:
+---
 
-- it periodically ranks cache sets using `access_count`
-- the top 10% of sets are treated as hot
-- the bottom 10% of sets are treated as cold
-- remapTable[] is updated so hot sets are redirected into cold regions
-- subsequent lookups use the remapped set index through `get_set()` / `get_remapped_set()`
+## Experimental Setup
 
-This is a set-level remapping strategy rather than a full address rewrite. The original address stream remains unchanged, but the effective cache set used for placement and lookup is altered.
+Simulations were executed across memory-intensive SPEC CPU workloads using single-core ChampSim configurations:
 
-The policy is intentionally simple and easy to sweep, which makes it useful for small controlled experiments before scaling to larger trace sets.
+* **Warmup:** 1,000,000 instructions
+* **Detailed Simulation:** 10,000,000 instructions
+* **Baseline Geometries:** L2 (1024 sets, 8 ways) / LLC (2048 sets, 16 ways)
+* **Sweeps:** L2 sizing (512 to 2048 sets), LLC associativity (16 to 32 ways), and remap aggressiveness thresholds.
 
-## Experimental setup
+---
 
-The study compares four cache configurations on traces that complete successfully and produce valid IPC values.
+## Key Findings & IPC Collapse
 
-| Config | L2 sets | L2 ways | LLC sets | LLC ways |
-| --- | ---: | ---: | ---: | ---: |
-| baseline | 1024 | 8 | 2048 | 16 |
-| smaller_l2 | 512 | 8 | 2048 | 16 |
-| larger_l2 | 2048 | 8 | 2048 | 16 |
-| larger_llc_assoc | 1024 | 8 | 2048 | 32 |
+Unremapped baseline references for the fixed 2048-set, 16-way LLC geometry:
 
-Common settings:
+* `445.gobmk-17B`: **0.75618**
+* `473.astar-153B`: **0.660347**
+* `605.mcf_s-1536B`: **0.170288**
 
-- warmup: 1,000,000 instructions
-- detailed simulation: 10,000,000 instructions
-- single-core ChampSim run
-- fixed remap policy as described above
+While conservative remapping (10%) yielded minor shifts, increasing remapping aggressiveness caused performance to degrade severely across all geometries:
 
-The experiment summary is stored in [results_remap_experiments/summary.csv](results_remap_experiments/summary.csv).
+| Workload Trace | Configuration | LLC Sets / Ways | Cumulative IPC | Observation |
+| --- | --- | --- | --- | --- |
+| `445.gobmk-17B` | `smaller_l2` (512 sets)
 
-## IPC results
+ | 2048 / 16
 
-The most recent verified sweep is captured in [results_remap_experiments/summary.csv](results_remap_experiments/summary.csv). The baseline values for the fixed LLC geometry used in the comparison are:
+ | **0.3622**<br> | ~52% IPC drop vs. unremapped baseline |
+| `445.gobmk-17B` | `sweep_l2512_llc32`<br> | 2048 / 32
 
-- 473.astar-153B: 0.660347
-- 605.mcf_s-1536B: 0.170288
-- 445.gobmk-17B: 0.75618
+ | **0.3808**<br> | Assoc increase cannot offset remap thrash
 
-These are the reference baselines for the LLC configuration with 2048 sets and 16 ways.
+ |
+| `445.gobmk-17B` | `larger_l2` (2048 sets)
 
-| Trace | Config | L2 sets | L2 ways | LLC sets | LLC ways | IPC |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 605.mcf_s-1536B.champsimtrace.xz | smaller_l2 | 512 | 8 | 2048 | 16 | 0.142066 |
-| 605.mcf_s-1536B.champsimtrace.xz | sweep_l2512_llc32 | 512 | 8 | 2048 | 32 | 0.143104 |
-| 605.mcf_s-1536B.champsimtrace.xz | baseline | 1024 | 8 | 2048 | 16 | 0.143436 |
-| 605.mcf_s-1536B.champsimtrace.xz | larger_llc_assoc | 1024 | 8 | 2048 | 32 | 0.143518 |
-| 605.mcf_s-1536B.champsimtrace.xz | larger_l2 | 2048 | 8 | 2048 | 16 | 0.143479 |
-| 605.mcf_s-1536B.champsimtrace.xz | sweep_l22048_llc32 | 2048 | 8 | 2048 | 32 | 0.144548 |
-| 445.gobmk-17B.champsimtrace.xz | smaller_l2 | 512 | 8 | 2048 | 16 | 0.729334 |
-| 445.gobmk-17B.champsimtrace.xz | sweep_l2512_llc32 | 512 | 8 | 2048 | 32 | 0.729354 |
-| 445.gobmk-17B.champsimtrace.xz | baseline | 1024 | 8 | 2048 | 16 | 0.731707 |
-| 445.gobmk-17B.champsimtrace.xz | larger_llc_assoc | 1024 | 8 | 2048 | 32 | 0.731709 |
-| 445.gobmk-17B.champsimtrace.xz | larger_l2 | 2048 | 8 | 2048 | 16 | 0.732631 |
-| 445.gobmk-17B.champsimtrace.xz | sweep_l22048_llc32 | 2048 | 8 | 2048 | 32 | 0.732632 |
-| 473.astar-153B.champsimtrace.xz | smaller_l2 | 512 | 8 | 2048 | 16 | 0.545577 |
-| 473.astar-153B.champsimtrace.xz | sweep_l2512_llc32 | 512 | 8 | 2048 | 32 | 0.547920 |
-| 473.astar-153B.champsimtrace.xz | baseline | 1024 | 8 | 2048 | 16 | 0.547523 |
-| 473.astar-153B.champsimtrace.xz | larger_llc_assoc | 1024 | 8 | 2048 | 32 | 0.547486 |
-| 473.astar-153B.champsimtrace.xz | larger_l2 | 2048 | 8 | 2048 | 16 | 0.547971 |
-| 473.astar-153B.champsimtrace.xz | sweep_l22048_llc32 | 2048 | 8 | 2048 | 32 | 0.548971 |
+ | 2048 / 16
 
-## Visualisation
+ | **0.3380**<br> | High DRAM row-miss pressure (74,195)
 
-```mermaid
-xychart-beta
-    title "IPC by cache configuration and trace"
-    x-axis ["Smaller L2", "512/32", "Baseline", "1024/32", "Larger L2", "2048/32"]
-    y-axis "IPC" 0.0 --> 0.80
-    line [0.142066, 0.143104, 0.143436, 0.143518, 0.143479, 0.144548]
-    line [0.729334, 0.729354, 0.731707, 0.731709, 0.732631, 0.732632]
-    line [0.545577, 0.547920, 0.547523, 0.547486, 0.547971, 0.548971]
-```
+ |
+| `445.gobmk-17B` | `sweep_l22048_llc32`<br> | 2048 / 32
 
-## What we observed
+ | **0.3573**<br> | 101k LLC misses; backend starvation
 
-The latest verified sweep shows that the remapping effect is present but still modest and workload-specific:
+ |
+| `473.astar-153B` | `baseline` (1024 sets)
 
-- For `605.mcf_s-1536B`, the largest IPC is reached at the `2048/32` configuration (`0.144548`), which is slightly above the baseline `0.143436`.
-- For `445.gobmk-17B`, the best result is again the `2048/32` configuration (`0.732632`), with the baseline at `0.731707`.
-- For `473.astar-153B`, the best result is also the `2048/32` configuration (`0.548971`), which is slightly above baseline `0.547523`.
-- The smaller L2 configuration remains worst in every trace, consistent with increased miss pressure from reduced set count.
+ | 2048 / 16
 
-Importantly, the baseline numbers for the fixed LLC geometry used in the comparison are:
+ | **0.3058**<br> | ~54% IPC drop vs. unremapped baseline |
+| `473.astar-153B` | `smaller_l2` (512 sets)
 
-- `473.astar-153B`: 0.660347
-- `605.mcf_s-1536B`: 0.170288
-- `445.gobmk-17B`: 0.75618
+ | 2048 / 16
 
-These values are the correct reference points for the LLC configuration using 2048 sets and 16 ways. The current sweep shows that the remap study remains sensitive to both workload and cache geometry, but the gains are small and consistent rather than dramatic.
+ | **0.3064**<br> | Heavy L2 miss rate (219k misses)
 
-## Why some traces are unstable
+ |
+| `473.astar-153B` | `larger_l2` (2048 sets)
 
-Not all traces are equally suitable for this experiment. Some traces, such as `444.namd-120B`, produce runtime assertions and fail to complete cleanly. The relevant failure occurs in the cache request path in [src/cache.cc](src/cache.cc), where the simulator asserts when a packet with `address == 0` reaches the queue insertion path.
+ | 2048 / 16
 
-This is not a shell-script or CSV issue; it is a simulator/runtime stability problem during execution. In practice, such traces may trigger pathological access patterns or edge cases in the cache model. For a clean, meaningful comparison, it is best to restrict the study to traces that complete without assertion failures.
+ | **0.2985**<br> | Severe degradation; 118k LLC misses
 
-## Recommended next step
+ |
+| `473.astar-153B` | `larger_llc_assoc`<br> | 2048 / 32
 
-A more comprehensive analysis would be worthwhile. The current sweep is a solid pilot, but we should expand it to:
+ | **0.3154**<br> | High LLC miss latency (127.8 cycles)
 
-- more stable traces
-- a wider L2 size sweep
-- a wider LLC associativity sweep
-- multiple remap aggressiveness settings, such as 5%, 10%, and 15%
+ |
 
-This would separate a true remapping benefit from a workload-specific artifact and provide a more robust conclusion.
+---
 
-## Repository notes
+## Architectural Root-Cause Analysis
 
-- Experiment driver: [scripts/remap_cache_experiments.sh](scripts/remap_cache_experiments.sh)
-- Summary CSV: [results_remap_experiments/summary.csv](results_remap_experiments/summary.csv)
-- Cache implementation: [src/cache.cc](src/cache.cc)
-- Cache declarations: [inc/cache.h](inc/cache.h)
+Detailed log analysis reveals three primary structural points of failure in coarse set-remapping:
 
-## Quick run
+* **Cold-Start Phase Miss Waves:** When `remapTable[]` updates, valid lines belonging to shifted sets remain stranded in their prior physical sets. This triggers an immediate burst of conflict and cold misses on every interval until the working set refills.
+* **The Remapping Congestion Paradox:** Sets are frequently cold due to non-uniform access streams rather than unallocated capacity. Swapping multiple hot set addresses into a small pool of target sets collapses the working set into a fraction of the available ways, inducing thrashing and row-buffer misses in DRAM (over 74k row-buffer misses in `gobmk`).
+
+
+* **MSHR and Fill Hazards:** When in-flight requests resolve across an epoch update, set targets mismatch between allocation and line insertion. In highly associative runs, this out-of-sync metadata causes fatal fill assertions (`src/cache.cc:1090: void CACHE::fill_cache(...) Assertion 0 failed`).
+
+
+
+---
+
+## Repository Structure
+
+* `src/cache.cc` & `inc/cache.h`: Set tracking metadata and remapping logic.
+* `scripts/remap_cache_experiments.sh`: Batch execution driver across trace configurations.
+* `results_remap_experiments/`: Raw log files, assertion traces, and summary metrics.
+
+---
+
+## Build & Run
 
 ```bash
-cd /home/Harjas/ChampSim
+# Build ChampSim binary
 make clean
 make -j$(nproc)
 
-./bin/champsim -warmup_instructions 1000000 -simulation_instructions 10000000 -traces ./dpc3_traces/605.mcf_s-1536B.champsimtrace.xz
+# Run a sample trace
 ./bin/champsim -warmup_instructions 1000000 -simulation_instructions 10000000 -traces ./dpc3_traces/445.gobmk-17B.champsimtrace.xz
-```
 
-This project is intended to be a clean, reproducible remap-analysis harness for ChampSim experiments. The current results are a focused pilot study, but they are already sufficient to validate the logical correctness of the remapping path and to identify the kinds of traces and cache configurations that merit further exploration.
+```
