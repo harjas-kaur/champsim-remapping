@@ -1057,15 +1057,29 @@ uint32_t CACHE::get_remapped_set(uint32_t set) const {
     if (set >= NUM_SET) {
         return NUM_SET;
     }
-    return remapTable[set];
+#ifdef ENABLE_REMAP
+    if (cache_type == IS_LLC || cache_type == IS_L2C) {
+        return remapTable[set];
+    }
+#endif
+    return set;
 }
 
 uint32_t CACHE::get_set(uint64_t address) {
-    uint32_t original_set = (uint32_t)(address & ((1ULL << lg2(NUM_SET)) - 1ULL));
+    uint32_t set_bits = lg2(NUM_SET);
+    uint32_t original_set = (uint32_t)(address & ((1ULL << set_bits) - 1ULL));
     if (original_set >= NUM_SET) {
         return NUM_SET;
     }
-    return get_remapped_set(original_set);
+#ifdef ENABLE_REMAP
+    if (cache_type == IS_LLC || cache_type == IS_L2C) {
+        uint32_t partner = remapTable[original_set];
+        if (partner != original_set && ((address >> set_bits) & 1ULL)) {
+            return partner;
+        }
+    }
+#endif
+    return original_set;
 }
 
 uint32_t CACHE::get_way(uint64_t address, uint32_t set)
@@ -1104,8 +1118,7 @@ void CACHE::fill_cache(uint32_t set, uint32_t way, PACKET *packet) {
         assert(0);
     }
 
-    uint32_t remapped_set = get_remapped_set(set);
-    set = (remapped_set != set) ? remapped_set : set;
+    // Removed redundant double-remapping in fill_cache()
 
     // Set block fields from the packet
     block[set][way].dirty = 0;
@@ -1138,44 +1151,152 @@ void CACHE::fill_cache(uint32_t set, uint32_t way, PACKET *packet) {
 
 void CACHE::update_remap_table()
 {
-    static uint32_t instruction_counter = 0;
-    const uint32_t remap_interval = 50000;
-
-    if (instruction_counter < remap_interval) {
-        instruction_counter++;
+    if (cache_type != IS_LLC && cache_type != IS_L2C) {
         return;
     }
 
-    instruction_counter = 0;
+    const uint64_t remap_interval = (cache_type == IS_LLC) ? 4096 : 2048;
+    remap_access_counter++;
+    if (remap_access_counter < remap_interval) {
+        return;
+    }
+    remap_access_counter = 0;
 
-    auto compareImportance = [&](uint32_t a, uint32_t b) {
+    // Start from existing pairings (sticky hysteresis: keep pairings unless partner becomes pressured)
+    std::vector<uint32_t> new_remap(NUM_SET);
+    std::vector<bool> used_as_partner(NUM_SET, false);
+    const uint32_t min_hot_misses = 4;
+
+    for (uint32_t s = 0; s < NUM_SET; ++s) {
+        uint32_t p = remapTable[s];
+        if (p != s) {
+            // Unpair only if partner set itself is now experiencing conflict misses
+            if (eviction_count[p] >= min_hot_misses) {
+                new_remap[s] = s;
+            } else {
+                new_remap[s] = p;
+                used_as_partner[p] = true;
+            }
+        } else {
+            new_remap[s] = s;
+        }
+    }
+
+    // Find unmapped hot sets and genuinely underutilized cold sets (with invalid/empty ways)
+    std::vector<uint32_t> hot_candidates;
+    std::vector<uint32_t> cold_candidates;
+    hot_candidates.reserve(NUM_SET);
+    cold_candidates.reserve(NUM_SET);
+
+    for (uint32_t s = 0; s < NUM_SET; ++s) {
+        if (new_remap[s] == s && !used_as_partner[s]) {
+            if (eviction_count[s] >= min_hot_misses) {
+                hot_candidates.push_back(s);
+            } else if (eviction_count[s] <= 1) {
+                cold_candidates.push_back(s);
+            }
+        }
+    }
+
+    std::sort(hot_candidates.begin(), hot_candidates.end(), [&](uint32_t a, uint32_t b) {
+        if (eviction_count[a] != eviction_count[b])
+            return eviction_count[a] > eviction_count[b];
         return access_count[a] > access_count[b];
-    };
+    });
 
-    std::vector<uint32_t> set_indices(NUM_SET);
-    std::iota(set_indices.begin(), set_indices.end(), 0);
-    std::sort(set_indices.begin(), set_indices.end(), compareImportance);
+    std::sort(cold_candidates.begin(), cold_candidates.end(), [&](uint32_t a, uint32_t b) {
+        if (access_count[a] != access_count[b])
+            return access_count[a] < access_count[b];
+        return eviction_count[a] < eviction_count[b];
+    });
 
-    const double hot_fraction = 0.10;
-    const double cold_fraction = 0.10;
-    uint32_t num_hot_sets = std::max(static_cast<uint32_t>(NUM_SET * hot_fraction), 1u);
-    uint32_t num_cold_sets = std::max(static_cast<uint32_t>(NUM_SET * cold_fraction), 1u);
+    uint32_t cold_idx = 0;
+    for (uint32_t i = 0; i < hot_candidates.size(); ++i) {
+        uint32_t h = hot_candidates[i];
+        while (cold_idx < cold_candidates.size()) {
+            uint32_t c = cold_candidates[cold_idx++];
+            if (c == h || used_as_partner[c])
+                continue;
+            if (access_count[c] * 2 >= access_count[h])
+                continue;
 
-    if (num_hot_sets + num_cold_sets > NUM_SET) {
-        num_hot_sets = std::max<uint32_t>(1, NUM_SET / 2);
-        num_cold_sets = std::max<uint32_t>(1, NUM_SET - num_hot_sets);
+            // Count invalid (empty) ways in cold set c to avoid evicting live blocks
+            uint32_t invalid_ways = 0;
+            for (uint32_t w = 0; w < NUM_WAY; ++w) {
+                if (!block[c][w].valid)
+                    invalid_ways++;
+            }
+            if (invalid_ways < NUM_WAY / 2)
+                continue;
+
+            new_remap[h] = c;
+            used_as_partner[c] = true;
+            break;
+        }
     }
 
-    std::vector<uint32_t> hot_sets(set_indices.begin(), set_indices.begin() + num_hot_sets);
-    std::vector<uint32_t> cold_sets(set_indices.end() - num_cold_sets, set_indices.end());
-
-    for (uint32_t i = 0; i < num_hot_sets; ++i) {
-        remapTable[hot_sets[i]] = (i < cold_sets.size()) ? cold_sets[i] : hot_sets[i];
+    bool changed = false;
+    for (uint32_t s = 0; s < NUM_SET; ++s) {
+        if (remapTable[s] != new_remap[s]) {
+            remapTable[s] = new_remap[s];
+            changed = true;
+        }
     }
 
-    for (uint32_t i = 0; i < num_cold_sets; ++i) {
-        remapTable[cold_sets[i]] = cold_sets[i];
+    if (changed) {
+        for (uint32_t s = 0; s < NUM_SET; ++s) {
+            for (uint32_t w = 0; w < NUM_WAY; ++w) {
+                if (!block[s][w].valid)
+                    continue;
+                uint32_t target = get_set(block[s][w].address);
+                if (target == s)
+                    continue;
+
+                int dest_way = -1;
+                for (uint32_t tw = 0; tw < NUM_WAY; ++tw) {
+                    if (!block[target][tw].valid) {
+                        dest_way = (int)tw;
+                        break;
+                    }
+                }
+                if (dest_way == -1) {
+                    uint32_t max_lru = 0;
+                    for (uint32_t tw = 0; tw < NUM_WAY; ++tw) {
+                        if (!block[target][tw].dirty && block[target][tw].lru >= max_lru) {
+                            max_lru = block[target][tw].lru;
+                            dest_way = (int)tw;
+                        }
+                    }
+                }
+
+                if (dest_way != -1) {
+                    block[target][dest_way] = block[s][w];
+                    block[target][dest_way].lru = NUM_WAY - 1;
+                    block[s][w].valid = 0;
+                    block[s][w].dirty = 0;
+                } else if (!block[s][w].dirty) {
+                    block[s][w].valid = 0;
+                } else if (lower_level && lower_level->get_occupancy(2, block[s][w].address) < lower_level->get_size(2, block[s][w].address)) {
+                    PACKET wb_pkt;
+                    wb_pkt.fill_level = fill_level << 1;
+                    wb_pkt.cpu = block[s][w].cpu;
+                    wb_pkt.address = block[s][w].address;
+                    wb_pkt.full_addr = block[s][w].full_addr;
+                    wb_pkt.data = block[s][w].data;
+                    wb_pkt.instr_id = block[s][w].instr_id;
+                    wb_pkt.ip = 0;
+                    wb_pkt.type = WRITEBACK;
+                    wb_pkt.event_cycle = current_core_cycle[block[s][w].cpu];
+                    lower_level->add_wq(&wb_pkt);
+                    block[s][w].valid = 0;
+                    block[s][w].dirty = 0;
+                }
+            }
+        }
     }
+
+    std::fill(access_count, access_count + NUM_SET, 0);
+    std::fill(eviction_count, eviction_count + NUM_SET, 0);
 }
 
 int CACHE::check_hit(PACKET *packet) {
@@ -1188,30 +1309,21 @@ int CACHE::check_hit(PACKET *packet) {
         return -1;
     }
 
+#ifdef ENABLE_REMAP
     update_remap_table();
+#endif
 
-    uint32_t remapped_set = get_remapped_set(original_set);
-    uint32_t set_to_check = remapped_set;
+    uint32_t set_to_check = get_set(packet->address);
     int match_way = -1;
 
     for (uint32_t way = 0; way < NUM_WAY; ++way) {
         if (block[set_to_check][way].valid && (block[set_to_check][way].tag == packet->address)) {
             match_way = way;
-            access_count[original_set]++;
             break;
         }
     }
 
-    if (match_way == -1 && remapped_set != original_set) {
-        for (uint32_t way = 0; way < NUM_WAY; ++way) {
-            if (block[original_set][way].valid && (block[original_set][way].tag == packet->address)) {
-                match_way = way;
-                access_count[original_set]++;
-                break;
-            }
-        }
-    }
-
+    access_count[original_set]++;
     if (match_way == -1) {
         eviction_count[original_set]++;
     }

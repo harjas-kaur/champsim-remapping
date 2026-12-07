@@ -71,12 +71,14 @@ extern uint32_t PAGE_TABLE_LATENCY, SWAP_LATENCY;
 
 // LAST LEVEL CACHE
 #define LLC_SET NUM_CPUS*2048
-#define LLC_WAY 32
+#define LLC_WAY 16
 #define LLC_RQ_SIZE NUM_CPUS*L2C_MSHR_SIZE //48
 #define LLC_WQ_SIZE NUM_CPUS*L2C_MSHR_SIZE //48
 #define LLC_PQ_SIZE NUM_CPUS*32
 #define LLC_MSHR_SIZE NUM_CPUS*64
 #define LLC_LATENCY 20  // 4/5 (L1I or L1D) + 10 + 20 = 34/35 cycles
+
+#define ENABLE_REMAP
 
 class CACHE : public MEMORY {
   public:
@@ -115,11 +117,13 @@ class CACHE : public MEMORY {
     uint32_t *remapTable;
     uint32_t *access_count;
     uint32_t *eviction_count;
+    uint64_t remap_access_counter;
 
     // Constructor
     CACHE(string v1, uint32_t v2, int v3, uint32_t v4, uint32_t v5, uint32_t v6, uint32_t v7, uint32_t v8) 
         : NAME(v1), NUM_SET(v2), NUM_WAY(v3), NUM_LINE(v4), WQ_SIZE(v5), RQ_SIZE(v6), PQ_SIZE(v7), MSHR_SIZE(v8) {
        
+        remap_access_counter = 0;
         access_count = new uint32_t[NUM_SET];
         eviction_count = new uint32_t[NUM_SET];
         remapTable = new uint32_t[NUM_SET];
@@ -175,6 +179,8 @@ class CACHE : public MEMORY {
             delete[] block[i];
         }
         delete[] remapTable;
+        delete[] access_count;
+        delete[] eviction_count;
         delete[] block;
     };
 

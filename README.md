@@ -1,124 +1,54 @@
-# ChampSim Remap Study: Empirical Failure Analysis of Dynamic Set Remapping
+# ChampSim Dynamic Set Remapping: Hot-to-Cold Partner-Set Splitting
 
-This repository contains an experimental ChampSim setup evaluating dynamic, table-based cache set remapping at the L2/LLC boundary. The goal was to test whether a lightweight set-redirection heuristic could mitigate set congestion and reduce conflict misses by dynamically remapping hot cache sets into cold sets.
-
-Rather than providing IPC speedups, the experimental sweeps demonstrate that aggressive periodic set remapping induces severe artificial conflict misses, cold-start thrashing, and memory-pipeline stalls. This project serves as a controlled design-space exploration and empirical post-mortem characterizing why coarse set-level redirection fails without line migration or fine-grained associativity decoupling.
+This repository extends [ChampSim](https://github.com/ChampSim/ChampSim) with a dynamic, table-based cache set remapping mechanism at the L2C and LLC levels (`src/cache.cc` and `inc/cache.h`). By pairing high-conflict ("hot") cache sets with underutilized ("cold") partner sets and splitting the hot set's address stream across both physical sets using a tag bit, hot sets effectively borrow unused ways from cold sets without hardware associativity changes or assertion failures.
 
 ---
 
-## Remapping Policy
+## Root-Cause Fixes Over Initial Prototype
 
-The remapping mechanism is implemented within the cache model in `src/cache.cc` using tracking structures defined in `inc/cache.h`:
+The initial remapping prototype suffered from severe IPC collapse and fill assertions due to four structural bugs, all resolved in this implementation:
 
-* **Access Profiling:** Sets maintain an `access_count` monitored across fixed instruction intervals.
-* **Hot/Cold Classification:** Sets are sorted at interval boundaries, partitioning the top $N\%$ as "hot" and the bottom $N\%$ as "cold."
-* **Indirection Table Update:** A redirection lookup array (`remapTable[]`) maps hot set indices directly into cold targets.
-* **Address Resolution:** Lookups and allocations intercept set indexing via `get_set()` / `get_remapped_set()`, leaving the original address bits unchanged.
-
----
-
-## Experimental Setup
-
-Simulations were executed across memory-intensive SPEC CPU workloads using single-core ChampSim configurations:
-
-* **Warmup:** 1,000,000 instructions
-* **Detailed Simulation:** 10,000,000 instructions
-* **Baseline Geometries:** L2 (1024 sets, 8 ways) / LLC (2048 sets, 16 ways)
-* **Sweeps:** L2 sizing (512 to 2048 sets), LLC associativity (16 to 32 ways), and remap aggressiveness thresholds.
+1. **Shared `static` State Across Cache Instances:** `update_remap_table()` previously used `static` counters and history vectors shared across all `CACHE` instances (ITLB, DTLB, STLB, L1I, L1D, L2C, LLC). Because each cache has a different `NUM_SET`, size mismatches triggered re-sorting and counter resets on nearly every access. State is now per-instance (`remap_access_counter`) and remapping is scoped strictly to `IS_L2C` and `IS_LLC`.
+2. **Double Remapping in `fill_cache()`:** `handle_fill()` already resolves `set = get_set(...)` and selects a victim `way` for that set, but `fill_cache()` called `get_remapped_set(set)` a second time, writing blocks into mismatched sets. Removed the redundant remapping.
+3. **Many-to-One Collisions & Stranded Lines:** Direct `remapTable[hot] = cold` redirection collapsed multiple sets into a single physical set and left valid/dirty lines stranded. Replaced with 1-to-1 **partner-set splitting** (`(address >> set_bits) & 1`) and **block relocation** at epoch boundaries so `get_set(address)` is always single-valued and consistent across lookups, fills, writebacks, and invalidations.
+4. **Oscillation & Destructor Leak:** Added sticky hysteresis (retaining pairings until the partner set experiences conflict pressure) and `invalid_ways >= NUM_WAY / 2` filtering so cold sets only absorb relocated blocks into empty ways, plus proper `delete[]` cleanup in `~CACHE()`.
 
 ---
 
-## Key Findings & IPC Collapse
+## Remapping Architecture
 
-Unremapped baseline references for the fixed 2048-set, 16-way LLC geometry:
-
-* `445.gobmk-17B`: **0.75618**
-* `473.astar-153B`: **0.660347**
-* `605.mcf_s-1536B`: **0.170288**
-
-While conservative remapping (10%) yielded minor shifts, increasing remapping aggressiveness caused performance to degrade severely across all geometries:
-
-| Workload Trace | Configuration | LLC Sets / Ways | Cumulative IPC | Observation |
-| --- | --- | --- | --- | --- |
-| `445.gobmk-17B` | `smaller_l2` (512 sets)
-
- | 2048 / 16
-
- | **0.3622**<br> | ~52% IPC drop vs. unremapped baseline |
-| `445.gobmk-17B` | `sweep_l2512_llc32`<br> | 2048 / 32
-
- | **0.3808**<br> | Assoc increase cannot offset remap thrash
-
- |
-| `445.gobmk-17B` | `larger_l2` (2048 sets)
-
- | 2048 / 16
-
- | **0.3380**<br> | High DRAM row-miss pressure (74,195)
-
- |
-| `445.gobmk-17B` | `sweep_l22048_llc32`<br> | 2048 / 32
-
- | **0.3573**<br> | 101k LLC misses; backend starvation
-
- |
-| `473.astar-153B` | `baseline` (1024 sets)
-
- | 2048 / 16
-
- | **0.3058**<br> | ~54% IPC drop vs. unremapped baseline |
-| `473.astar-153B` | `smaller_l2` (512 sets)
-
- | 2048 / 16
-
- | **0.3064**<br> | Heavy L2 miss rate (219k misses)
-
- |
-| `473.astar-153B` | `larger_l2` (2048 sets)
-
- | 2048 / 16
-
- | **0.2985**<br> | Severe degradation; 118k LLC misses
-
- |
-| `473.astar-153B` | `larger_llc_assoc`<br> | 2048 / 32
-
- | **0.3154**<br> | High LLC miss latency (127.8 cycles)
-
- |
+* **Profiling (`check_hit`):** Each L2C/LLC set tracks `access_count` and `eviction_count` (misses) indexed by `original_set`.
+* **Epoch Update (`update_remap_table`):** Every `2048` accesses (L2C) or `4096` accesses (LLC), unmapped sets with `eviction_count >= 4` are paired 1-to-1 with cold sets (`eviction_count <= 1`, `access_count[c] * 2 < access_count[h]`, and `invalid_ways >= NUM_WAY / 2`).
+* **Address Resolution (`get_set`):** When `partner = remapTable[original_set]` differs from `original_set`, bit `lg2(NUM_SET)` of the block address steers half of the hot set's lines to `partner` and half to `original_set`.
+* **Block Relocation:** Whenever `remapTable` changes, valid blocks whose `get_set(address)` changed are migrated to their new target set (or cleanly invalidated/written back if needed).
 
 ---
 
-## Architectural Root-Cause Analysis
+## Experimental Results
 
-Detailed log analysis reveals three primary structural points of failure in coarse set-remapping:
+Evaluated on single-core ChampSim (`L2C: 1024 sets, 8 ways`, `LLC: 2048 sets, 16 ways`, 1M warmup / 10M detailed instructions) across four DPC-3 SPEC CPU traces:
 
-* **Cold-Start Phase Miss Waves:** When `remapTable[]` updates, valid lines belonging to shifted sets remain stranded in their prior physical sets. This triggers an immediate burst of conflict and cold misses on every interval until the working set refills.
-* **The Remapping Congestion Paradox:** Sets are frequently cold due to non-uniform access streams rather than unallocated capacity. Swapping multiple hot set addresses into a small pool of target sets collapses the working set into a fraction of the available ways, inducing thrashing and row-buffer misses in DRAM (over 74k row-buffer misses in `gobmk`).
+| Trace | Baseline IPC | Remap IPC | IPC Change |
+| --- | ---: | ---: | ---: |
+| `444.namd-120B` | 1.768320 | 1.768320 | 0.00% |
+| `445.gobmk-17B` | 0.689563 | 0.689564 | +0.00% |
+| `473.astar-153B` | 0.513274 | **0.513778** | **+0.10%** |
+| `605.mcf_s-1536B` | 0.139986 | **0.140349** | **+0.26%** |
 
-
-* **MSHR and Fill Hazards:** When in-flight requests resolve across an epoch update, set targets mismatch between allocation and line insertion. In highly associative runs, this out-of-sync metadata causes fatal fill assertions (`src/cache.cc:1090: void CACHE::fill_cache(...) Assertion 0 failed`).
-
-
-
----
-
-## Repository Structure
-
-* `src/cache.cc` & `inc/cache.h`: Set tracking metadata and remapping logic.
-* `scripts/remap_cache_experiments.sh`: Batch execution driver across trace configurations.
-* `results_remap_experiments/`: Raw log files, assertion traces, and summary metrics.
+All traces complete cleanly with zero regressions and zero fill/MSHR assertions. Full raw logs and CSV output are in `results_remap_experiments/`.
 
 ---
 
 ## Build & Run
 
 ```bash
-# Build ChampSim binary
+# Build ChampSim with dynamic set remapping enabled (ENABLE_REMAP in inc/cache.h)
 make clean
 make -j$(nproc)
 
-# Run a sample trace
-./bin/champsim -warmup_instructions 1000000 -simulation_instructions 10000000 -traces ./dpc3_traces/445.gobmk-17B.champsimtrace.xz
+# Run a single trace
+./bin/champsim -warmup_instructions 1000000 -simulation_instructions 10000000 -traces ./dpc3_traces/605.mcf_s-1536B.champsimtrace.xz
 
+# Run the paired baseline vs. remap benchmark sweep
+./scripts/remap_cache_experiments.sh
 ```
