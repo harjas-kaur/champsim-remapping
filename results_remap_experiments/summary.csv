@@ -4,6 +4,6 @@ trace,mode,l2_set,l2_way,llc_set,llc_way,ipc,l2c_misses,llc_misses
 473.astar-153B.champsimtrace.xz,baseline,1024,8,2048,16,0.513274,26720,15330
 605.mcf_s-1536B.champsimtrace.xz,baseline,1024,8,2048,16,0.139986,265848,256747
 444.namd-120B.champsimtrace.xz,remap,1024,8,2048,16,1.76832,1819,1819
-445.gobmk-17B.champsimtrace.xz,remap,1024,8,2048,16,0.689564,6063,5976
-473.astar-153B.champsimtrace.xz,remap,1024,8,2048,16,0.513778,26819,15244
-605.mcf_s-1536B.champsimtrace.xz,remap,1024,8,2048,16,0.140349,267707,258676
+445.gobmk-17B.champsimtrace.xz,remap,1024,8,2048,16,0.689582,6040,5976
+473.astar-153B.champsimtrace.xz,remap,1024,8,2048,16,0.514062,26592,15136
+605.mcf_s-1536B.champsimtrace.xz,remap,1024,8,2048,16,0.139964,265848,258371

@@ -125,6 +125,34 @@ void CACHE::handle_fill()
         }
 
         if (do_fill){
+#ifdef ENABLE_REMAP
+            if ((cache_type == IS_LLC || cache_type == IS_L2C) && block[set][way].valid && !block[set][way].dirty) {
+                uint32_t partner = get_remapped_set(set);
+                if (partner != set && partner < NUM_SET) {
+                    int dest_way = -1;
+                    for (uint32_t tw = 0; tw < NUM_WAY; ++tw) {
+                        if (!block[partner][tw].valid) {
+                            dest_way = (int)tw;
+                            break;
+                        }
+                    }
+                    if (dest_way == -1 && cache_type == IS_LLC) {
+                        uint32_t max_lru = 0;
+                        for (uint32_t tw = 0; tw < NUM_WAY; ++tw) {
+                            if (!block[partner][tw].dirty && block[partner][tw].lru >= max_lru) {
+                                max_lru = block[partner][tw].lru;
+                                dest_way = (int)tw;
+                            }
+                        }
+                    }
+                    if (dest_way != -1) {
+                        uint32_t saved_lru = block[partner][dest_way].lru;
+                        block[partner][dest_way] = block[set][way];
+                        block[partner][dest_way].lru = saved_lru;
+                    }
+                }
+            }
+#endif
             // update prefetcher
 	  if (cache_type == IS_L1I)
 	    l1i_prefetcher_cache_fill(fill_cpu, ((MSHR.entry[mshr_index].ip)>>LOG2_BLOCK_SIZE)<<LOG2_BLOCK_SIZE, set, way, (MSHR.entry[mshr_index].type == PREFETCH) ? 1 : 0, ((block[set][way].ip)>>LOG2_BLOCK_SIZE)<<LOG2_BLOCK_SIZE);
@@ -1071,14 +1099,6 @@ uint32_t CACHE::get_set(uint64_t address) {
     if (original_set >= NUM_SET) {
         return NUM_SET;
     }
-#ifdef ENABLE_REMAP
-    if (cache_type == IS_LLC || cache_type == IS_L2C) {
-        uint32_t partner = remapTable[original_set];
-        if (partner != original_set && ((address >> set_bits) & 1ULL)) {
-            return partner;
-        }
-    }
-#endif
     return original_set;
 }
 
@@ -1155,34 +1175,28 @@ void CACHE::update_remap_table()
         return;
     }
 
-    const uint64_t remap_interval = (cache_type == IS_LLC) ? 4096 : 2048;
+    const uint64_t remap_interval = (cache_type == IS_LLC) ? 2048 : 1024;
     remap_access_counter++;
     if (remap_access_counter < remap_interval) {
         return;
     }
     remap_access_counter = 0;
 
-    // Start from existing pairings (sticky hysteresis: keep pairings unless partner becomes pressured)
+    // Aggressive victim-spill pairing: pair top pressured sets with coldest sets
     std::vector<uint32_t> new_remap(NUM_SET);
     std::vector<bool> used_as_partner(NUM_SET, false);
-    const uint32_t min_hot_misses = 4;
+    const uint32_t min_hot_misses = 2;
 
     for (uint32_t s = 0; s < NUM_SET; ++s) {
         uint32_t p = remapTable[s];
-        if (p != s) {
-            // Unpair only if partner set itself is now experiencing conflict misses
-            if (eviction_count[p] >= min_hot_misses) {
-                new_remap[s] = s;
-            } else {
-                new_remap[s] = p;
-                used_as_partner[p] = true;
-            }
+        if (p != s && eviction_count[p] < min_hot_misses) {
+            new_remap[s] = p;
+            used_as_partner[p] = true;
         } else {
             new_remap[s] = s;
         }
     }
 
-    // Find unmapped hot sets and genuinely underutilized cold sets (with invalid/empty ways)
     std::vector<uint32_t> hot_candidates;
     std::vector<uint32_t> cold_candidates;
     hot_candidates.reserve(NUM_SET);
@@ -1192,7 +1206,7 @@ void CACHE::update_remap_table()
         if (new_remap[s] == s && !used_as_partner[s]) {
             if (eviction_count[s] >= min_hot_misses) {
                 hot_candidates.push_back(s);
-            } else if (eviction_count[s] <= 1) {
+            } else {
                 cold_candidates.push_back(s);
             }
         }
@@ -1217,82 +1231,16 @@ void CACHE::update_remap_table()
             uint32_t c = cold_candidates[cold_idx++];
             if (c == h || used_as_partner[c])
                 continue;
-            if (access_count[c] * 2 >= access_count[h])
+            if (eviction_count[c] > 0 || access_count[c] * 4 >= access_count[h])
                 continue;
-
-            // Count invalid (empty) ways in cold set c to avoid evicting live blocks
-            uint32_t invalid_ways = 0;
-            for (uint32_t w = 0; w < NUM_WAY; ++w) {
-                if (!block[c][w].valid)
-                    invalid_ways++;
-            }
-            if (invalid_ways < NUM_WAY / 2)
-                continue;
-
             new_remap[h] = c;
             used_as_partner[c] = true;
             break;
         }
     }
 
-    bool changed = false;
     for (uint32_t s = 0; s < NUM_SET; ++s) {
-        if (remapTable[s] != new_remap[s]) {
-            remapTable[s] = new_remap[s];
-            changed = true;
-        }
-    }
-
-    if (changed) {
-        for (uint32_t s = 0; s < NUM_SET; ++s) {
-            for (uint32_t w = 0; w < NUM_WAY; ++w) {
-                if (!block[s][w].valid)
-                    continue;
-                uint32_t target = get_set(block[s][w].address);
-                if (target == s)
-                    continue;
-
-                int dest_way = -1;
-                for (uint32_t tw = 0; tw < NUM_WAY; ++tw) {
-                    if (!block[target][tw].valid) {
-                        dest_way = (int)tw;
-                        break;
-                    }
-                }
-                if (dest_way == -1) {
-                    uint32_t max_lru = 0;
-                    for (uint32_t tw = 0; tw < NUM_WAY; ++tw) {
-                        if (!block[target][tw].dirty && block[target][tw].lru >= max_lru) {
-                            max_lru = block[target][tw].lru;
-                            dest_way = (int)tw;
-                        }
-                    }
-                }
-
-                if (dest_way != -1) {
-                    block[target][dest_way] = block[s][w];
-                    block[target][dest_way].lru = NUM_WAY - 1;
-                    block[s][w].valid = 0;
-                    block[s][w].dirty = 0;
-                } else if (!block[s][w].dirty) {
-                    block[s][w].valid = 0;
-                } else if (lower_level && lower_level->get_occupancy(2, block[s][w].address) < lower_level->get_size(2, block[s][w].address)) {
-                    PACKET wb_pkt;
-                    wb_pkt.fill_level = fill_level << 1;
-                    wb_pkt.cpu = block[s][w].cpu;
-                    wb_pkt.address = block[s][w].address;
-                    wb_pkt.full_addr = block[s][w].full_addr;
-                    wb_pkt.data = block[s][w].data;
-                    wb_pkt.instr_id = block[s][w].instr_id;
-                    wb_pkt.ip = 0;
-                    wb_pkt.type = WRITEBACK;
-                    wb_pkt.event_cycle = current_core_cycle[block[s][w].cpu];
-                    lower_level->add_wq(&wb_pkt);
-                    block[s][w].valid = 0;
-                    block[s][w].dirty = 0;
-                }
-            }
-        }
+        remapTable[s] = new_remap[s];
     }
 
     std::fill(access_count, access_count + NUM_SET, 0);
@@ -1313,15 +1261,53 @@ int CACHE::check_hit(PACKET *packet) {
     update_remap_table();
 #endif
 
-    uint32_t set_to_check = get_set(packet->address);
     int match_way = -1;
-
     for (uint32_t way = 0; way < NUM_WAY; ++way) {
-        if (block[set_to_check][way].valid && (block[set_to_check][way].tag == packet->address)) {
+        if (block[original_set][way].valid && (block[original_set][way].tag == packet->address)) {
             match_way = way;
             break;
         }
     }
+
+#ifdef ENABLE_REMAP
+    if (match_way == -1 && (cache_type == IS_LLC || cache_type == IS_L2C)) {
+        uint32_t partner = get_remapped_set(original_set);
+        if (partner != original_set && partner < NUM_SET) {
+            for (uint32_t pway = 0; pway < NUM_WAY; ++pway) {
+                if (block[partner][pway].valid && (block[partner][pway].tag == packet->address)) {
+                    // Promote spilled block back into original_set (swap with invalid or LRU clean way)
+                    int swap_way = -1;
+                    for (uint32_t w = 0; w < NUM_WAY; ++w) {
+                        if (!block[original_set][w].valid) {
+                            swap_way = (int)w;
+                            break;
+                        }
+                    }
+                    if (swap_way == -1) {
+                        uint32_t max_lru = 0;
+                        for (uint32_t w = 0; w < NUM_WAY; ++w) {
+                            if (!block[original_set][w].dirty && block[original_set][w].lru >= max_lru) {
+                                max_lru = block[original_set][w].lru;
+                                swap_way = (int)w;
+                            }
+                        }
+                    }
+                    if (swap_way != -1) {
+                        uint32_t lru_orig = block[original_set][swap_way].lru;
+                        uint32_t lru_part = block[partner][pway].lru;
+                        BLOCK tmp = block[original_set][swap_way];
+                        block[original_set][swap_way] = block[partner][pway];
+                        block[partner][pway] = tmp;
+                        block[original_set][swap_way].lru = lru_orig;
+                        block[partner][pway].lru = lru_part;
+                        match_way = swap_way;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+#endif
 
     access_count[original_set]++;
     if (match_way == -1) {

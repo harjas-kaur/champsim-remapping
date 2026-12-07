@@ -11,10 +11,10 @@ Off-chip DRAM Size: 4096 MB Channels: 1 Width: 64-bit Data Rate: 3200 MT/s
 CPU 0 runs /home/Harjas/ChampSim/dpc3_traces/473.astar-153B.champsimtrace.xz
 CPU 0 Bimodal branch predictor
 
-Warmup complete CPU 0 instructions: 1000003 cycles: 453145 (Simulation time: 0 hr 0 min 3 sec) 
+Warmup complete CPU 0 instructions: 1000003 cycles: 453145 (Simulation time: 0 hr 0 min 4 sec) 
 
-Heartbeat CPU 0 instructions: 10000003 cycles: 18119557 heartbeat IPC: 0.55189 cumulative IPC: 0.509441 (Simulation time: 0 hr 0 min 25 sec) 
-Finished CPU 0 instructions: 10000001 cycles: 19482793 cumulative IPC: 0.513274 (Simulation time: 0 hr 0 min 27 sec) 
+Heartbeat CPU 0 instructions: 10000003 cycles: 18119557 heartbeat IPC: 0.55189 cumulative IPC: 0.509441 (Simulation time: 0 hr 0 min 29 sec) 
+Finished CPU 0 instructions: 10000001 cycles: 19482793 cumulative IPC: 0.513274 (Simulation time: 0 hr 0 min 31 sec) 
 
 ChampSim completed all CPUs
 

@@ -13,8 +13,8 @@ CPU 0 Bimodal branch predictor
 
 Warmup complete CPU 0 instructions: 1000004 cycles: 361861 (Simulation time: 0 hr 0 min 3 sec) 
 
-Heartbeat CPU 0 instructions: 10000000 cycles: 5491134 heartbeat IPC: 1.82112 cumulative IPC: 1.75463 (Simulation time: 0 hr 0 min 23 sec) 
-Finished CPU 0 instructions: 10000000 cycles: 5655080 cumulative IPC: 1.76832 (Simulation time: 0 hr 0 min 25 sec) 
+Heartbeat CPU 0 instructions: 10000000 cycles: 5491134 heartbeat IPC: 1.82112 cumulative IPC: 1.75463 (Simulation time: 0 hr 0 min 27 sec) 
+Finished CPU 0 instructions: 10000000 cycles: 5655080 cumulative IPC: 1.76832 (Simulation time: 0 hr 0 min 29 sec) 
 
 ChampSim completed all CPUs
 

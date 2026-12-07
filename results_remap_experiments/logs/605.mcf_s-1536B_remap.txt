@@ -11,23 +11,23 @@ Off-chip DRAM Size: 4096 MB Channels: 1 Width: 64-bit Data Rate: 3200 MT/s
 CPU 0 runs /home/Harjas/ChampSim/dpc3_traces/605.mcf_s-1536B.champsimtrace.xz
 CPU 0 Bimodal branch predictor
 
-Warmup complete CPU 0 instructions: 1000001 cycles: 327845 (Simulation time: 0 hr 0 min 3 sec) 
+Warmup complete CPU 0 instructions: 1000001 cycles: 327835 (Simulation time: 0 hr 0 min 3 sec) 
 
-Heartbeat CPU 0 instructions: 10000002 cycles: 64320986 heartbeat IPC: 0.15547 cumulative IPC: 0.14064 (Simulation time: 0 hr 0 min 49 sec) 
-Finished CPU 0 instructions: 10000000 cycles: 71250924 cumulative IPC: 0.140349 (Simulation time: 0 hr 0 min 53 sec) 
+Heartbeat CPU 0 instructions: 10000002 cycles: 64515236 heartbeat IPC: 0.155002 cumulative IPC: 0.140214 (Simulation time: 0 hr 0 min 44 sec) 
+Finished CPU 0 instructions: 10000000 cycles: 71447040 cumulative IPC: 0.139964 (Simulation time: 0 hr 0 min 47 sec) 
 
 ChampSim completed all CPUs
 
 Region of Interest Statistics
 
-CPU 0 cumulative IPC: 0.140349 instructions: 10000000 cycles: 71250924
-L1D TOTAL     ACCESS:    1852301  HIT:    1480838  MISS:     371463
-L1D LOAD      ACCESS:    1408860  HIT:    1065136  MISS:     343724
+CPU 0 cumulative IPC: 0.139964 instructions: 10000000 cycles: 71447040
+L1D TOTAL     ACCESS:    1852427  HIT:    1480964  MISS:     371463
+L1D LOAD      ACCESS:    1408986  HIT:    1065262  MISS:     343724
 L1D RFO       ACCESS:     443441  HIT:     415702  MISS:      27739
 L1D PREFETCH  ACCESS:          0  HIT:          0  MISS:          0
 L1D WRITEBACK ACCESS:          0  HIT:          0  MISS:          0
 L1D PREFETCH  REQUESTED:          0  ISSUED:          0  USEFUL:          0  USELESS:          0
-L1D AVERAGE MISS LATENCY: 168.942 cycles
+L1D AVERAGE MISS LATENCY: 169.395 cycles
 L1I TOTAL     ACCESS:    1976553  HIT:    1976553  MISS:          0
 L1I LOAD      ACCESS:    1976553  HIT:    1976553  MISS:          0
 L1I RFO       ACCESS:          0  HIT:          0  MISS:          0
@@ -35,31 +35,31 @@ L1I PREFETCH  ACCESS:          0  HIT:          0  MISS:          0
 L1I WRITEBACK ACCESS:          0  HIT:          0  MISS:          0
 L1I PREFETCH  REQUESTED:          0  ISSUED:          0  USEFUL:          0  USELESS:          0
 L1I AVERAGE MISS LATENCY: -nan cycles
-L2C TOTAL     ACCESS:     593168  HIT:     325461  MISS:     267707
-L2C LOAD      ACCESS:     343724  HIT:      77298  MISS:     266426
-L2C RFO       ACCESS:      27739  HIT:      26473  MISS:       1266
+L2C TOTAL     ACCESS:     593168  HIT:     327320  MISS:     265848
+L2C LOAD      ACCESS:     343724  HIT:      78579  MISS:     265145
+L2C RFO       ACCESS:      27739  HIT:      27036  MISS:        703
 L2C PREFETCH  ACCESS:          0  HIT:          0  MISS:          0
-L2C WRITEBACK ACCESS:     221705  HIT:     221690  MISS:         15
+L2C WRITEBACK ACCESS:     221705  HIT:     221705  MISS:          0
 L2C PREFETCH  REQUESTED:          0  ISSUED:          0  USEFUL:          0  USELESS:          0
-L2C AVERAGE MISS LATENCY: 197.134 cycles
-LLC TOTAL     ACCESS:     489698  HIT:     231022  MISS:     258676
-LLC LOAD      ACCESS:     266426  HIT:       9355  MISS:     257071
-LLC RFO       ACCESS:       1266  HIT:       1259  MISS:          7
+L2C AVERAGE MISS LATENCY: 199.145 cycles
+LLC TOTAL     ACCESS:     487900  HIT:     229529  MISS:     258371
+LLC LOAD      ACCESS:     265145  HIT:       8246  MISS:     256899
+LLC RFO       ACCESS:        703  HIT:        699  MISS:          4
 LLC PREFETCH  ACCESS:          0  HIT:          0  MISS:          0
-LLC WRITEBACK ACCESS:     222006  HIT:     220408  MISS:       1598
+LLC WRITEBACK ACCESS:     222052  HIT:     220584  MISS:       1468
 LLC PREFETCH  REQUESTED:          0  ISSUED:          0  USEFUL:          0  USELESS:          0
-LLC AVERAGE MISS LATENCY: 169.35 cycles
+LLC AVERAGE MISS LATENCY: 170.543 cycles
 Major fault: 0 Minor fault: 7236
 
 DRAM Statistics
  CHANNEL 0
- RQ ROW_BUFFER_HIT:       8330  ROW_BUFFER_MISS:     248748
- DBUS_CONGESTED:      91655
- WQ ROW_BUFFER_HIT:       2491  ROW_BUFFER_MISS:     213453  FULL:          0
+ RQ ROW_BUFFER_HIT:       5624  ROW_BUFFER_MISS:     251279
+ DBUS_CONGESTED:      94159
+ WQ ROW_BUFFER_HIT:       1624  ROW_BUFFER_MISS:     214498  FULL:          0
 
  AVG_CONGESTED_CYCLE: 6
 
-CPU 0 Branch Prediction Accuracy: 99.9707% MPKI: 0.0457 Average ROB Occupancy at Mispredict: 177.864
+CPU 0 Branch Prediction Accuracy: 99.9707% MPKI: 0.0457 Average ROB Occupancy at Mispredict: 177.814
 
 Branch types
 NOT_BRANCH: 8442252 84.4225%

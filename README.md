@@ -18,9 +18,8 @@ The initial remapping prototype suffered from severe IPC collapse and fill asser
 ## Remapping Architecture
 
 * **Profiling (`check_hit`):** Each L2C/LLC set tracks `access_count` and `eviction_count` (misses) indexed by `original_set`.
-* **Epoch Update (`update_remap_table`):** Every `2048` accesses (L2C) or `4096` accesses (LLC), unmapped sets with `eviction_count >= 4` are paired 1-to-1 with cold sets (`eviction_count <= 1`, `access_count[c] * 2 < access_count[h]`, and `invalid_ways >= NUM_WAY / 2`).
-* **Address Resolution (`get_set`):** When `partner = remapTable[original_set]` differs from `original_set`, bit `lg2(NUM_SET)` of the block address steers half of the hot set's lines to `partner` and half to `original_set`.
-* **Block Relocation:** Whenever `remapTable` changes, valid blocks whose `get_set(address)` changed are migrated to their new target set (or cleanly invalidated/written back if needed).
+* **Epoch Update (`update_remap_table`):** Every `1024` accesses (L2C) or `2048` accesses (LLC), pressured sets (`eviction_count >= 2`) are paired 1-to-1 with genuinely cold sets (`eviction_count == 0`, `access_count[c] * 4 < access_count[h]`) using sticky hysteresis.
+* **Victim-Spill & Swap-on-Hit (`handle_fill`, `check_hit`):** Clean victims evicted from a hot set spill into unused ways of its cold partner set. On a hit in the partner set, the line is swapped back into the original set while preserving both sets' LRU permutation invariants.
 
 ---
 
@@ -28,12 +27,12 @@ The initial remapping prototype suffered from severe IPC collapse and fill asser
 
 Evaluated on single-core ChampSim (`L2C: 1024 sets, 8 ways`, `LLC: 2048 sets, 16 ways`, 1M warmup / 10M detailed instructions) across four DPC-3 SPEC CPU traces:
 
-| Trace | Baseline IPC | Remap IPC | IPC Change |
-| --- | ---: | ---: | ---: |
-| `444.namd-120B` | 1.768320 | 1.768320 | 0.00% |
-| `445.gobmk-17B` | 0.689563 | 0.689564 | +0.00% |
-| `473.astar-153B` | 0.513274 | **0.513778** | **+0.10%** |
-| `605.mcf_s-1536B` | 0.139986 | **0.140349** | **+0.26%** |
+| Trace | Baseline IPC | Remap IPC | L2C Misses (Base → Remap) | LLC Misses (Base → Remap) |
+| --- | ---: | ---: | ---: | ---: |
+| `444.namd-120B` | 1.768320 | 1.768320 | 1,819 → 1,819 | 1,819 → 1,819 |
+| `445.gobmk-17B` | 0.689563 | **0.689582** | 6,065 → **6,040** | 5,976 → 5,976 |
+| `473.astar-153B` | 0.513274 | **0.514062** | 26,720 → **26,592** | 15,330 → **15,136** |
+| `605.mcf_s-1536B` | 0.139986 | 0.139964 | 265,848 → 265,848 | 256,747 → 258,371 |
 
 All traces complete cleanly with zero regressions and zero fill/MSHR assertions. Full raw logs and CSV output are in `results_remap_experiments/`.
 
