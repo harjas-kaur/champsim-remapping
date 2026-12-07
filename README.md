@@ -21,6 +21,30 @@ The initial remapping prototype suffered from severe IPC collapse and fill asser
 * **Epoch Update (`update_remap_table`):** Every `1024` accesses (L2C) or `2048` accesses (LLC), pressured sets (`eviction_count >= 2`) are paired 1-to-1 with genuinely cold sets (`eviction_count == 0`, `access_count[c] * 4 < access_count[h]`) using sticky hysteresis.
 * **Victim-Spill & Swap-on-Hit (`handle_fill`, `check_hit`):** Clean victims evicted from a hot set spill into unused ways of its cold partner set. On a hit in the partner set, the line is swapped back into the original set while preserving both sets' LRU permutation invariants.
 
+```mermaid
+flowchart TD
+    A["Cache Access in check_hit(packet)"] --> B["Compute original_set"]
+    B --> C{"L2C or LLC?"}
+    C -- "No" --> D["Standard Lookup in original_set"]
+    C -- "Yes" --> E["update_remap_table()"]
+    E --> F{"remap_access_counter >= interval?"}
+    F -- "Yes (1024 L2C / 2048 LLC)" --> G["Keep sticky pairs unless partner misses >= 2; pair hot sets (misses >= 2) with cold sets (misses == 0, 4x colder)"]
+    F -- "No" --> H["Lookup tag in original_set"]
+    G --> H
+    H --> I{"Hit in original_set?"}
+    I -- "Yes" --> J["Increment access_count[original_set] & return way"]
+    I -- "No" --> K{"Has partner = remapTable[original_set]?"}
+    K -- "Yes" --> L{"Hit in partner set?"}
+    L -- "Yes" --> M["Swap block with invalid/LRU clean way in original_set (preserve LRU) & return way"]
+    L -- "No" --> N["Increment access_count & eviction_count; return miss (-1)"]
+    K -- "No" --> N
+    N --> O["Miss Fill in handle_fill()"]
+    O --> P{"Evicting valid clean victim & has partner?"}
+    P -- "Yes" --> Q["Spill clean victim into invalid way (or LRU clean way in LLC) of partner set (preserve LRU)"]
+    P -- "No" --> R["Standard fill_cache() into original_set"]
+    Q --> R
+```
+
 ---
 
 ## Experimental Results
